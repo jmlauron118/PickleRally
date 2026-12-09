@@ -2,6 +2,73 @@ const STORAGE_KEY = "rally-pickleball-state";
 const THEME_KEY = "rally-theme";
 const COLORS = ["#eaf1df", "#edf0ff", "#fff0e9", "#e7f4f1", "#f7ecdc", "#f4e9f2"];
 const GAME_TARGETS = [11, 15, 21];
+const SKILL_LABELS = ["Unrated", "Beginner", "Novice", "Intermediate", "Advance", "Expert"];
+
+function validSkill(skill) {
+  if (Number.isInteger(skill) && skill >= 0 && skill <= 5) return skill;
+  if (skill === "beginner") return 1;
+  if (skill === "advanced") return 4;
+  return 3;
+}
+
+function skillLabel(player) {
+  return SKILL_LABELS[validSkill(player.skill)];
+}
+
+function makeSkillRating(player, onSelect = null) {
+  const rating = document.createElement("span");
+  rating.className = `player-rating${onSelect ? " is-editable" : ""}`;
+  if (onSelect) {
+    rating.setAttribute("role", "group");
+    rating.setAttribute("aria-label", `Skill rating for ${player.name}`);
+  } else {
+    rating.setAttribute("role", "img");
+    rating.setAttribute("aria-label", `${validSkill(player.skill)} out of 5 stars: ${skillLabel(player)}`);
+  }
+  const stars = document.createElement("span");
+  stars.className = "rating-stars";
+  if (!onSelect) stars.setAttribute("aria-hidden", "true");
+  for (let value = 1; value <= 5; value += 1) {
+    const star = document.createElement(onSelect ? "button" : "span");
+    star.className = `rating-star${value <= validSkill(player.skill) ? " is-filled" : ""}`;
+    star.textContent = "★";
+    if (onSelect) {
+      star.type = "button";
+      star.title = `${value} ${value === 1 ? "star" : "stars"} — ${SKILL_LABELS[value]}`;
+      star.setAttribute("aria-label", star.title);
+      star.setAttribute("aria-pressed", String(value === validSkill(player.skill)));
+      star.addEventListener("click", () => onSelect(value));
+    }
+    stars.append(star);
+  }
+  const label = document.createElement("span");
+  label.className = "rating-label";
+  label.textContent = skillLabel(player);
+  rating.append(stars, label);
+  return rating;
+}
+
+function updatePlayerSkill(player, value) {
+  const skill = validSkill(value);
+  if (player.skill === skill) return;
+  player.skill = skill;
+  if (state.sessionStarted && state.balanceMode && state.upNextMatches.length > 0) {
+    const amount = state.format === "singles" ? 2 : 4;
+    const matchCount = state.upNextMatches.length;
+    const matches = [];
+    let pool = matchEligiblePlayers();
+    for (let index = 0; index < matchCount && pool.length >= amount; index += 1) {
+      const ids = bestMatchFromPool(pool, amount, matches);
+      if (!ids) break;
+      matches.push(ids);
+      const selected = new Set(ids);
+      pool = pool.filter((candidate) => !selected.has(candidate.id));
+    }
+    state.upNextMatches = matches;
+  }
+  saveState();
+  render();
+}
 
 function isValidLosingScore(score, gameTo) {
   return Number.isInteger(score) && score >= 0 && score < gameTo;
@@ -23,6 +90,7 @@ let activeReplacement = null;
 let choosingCourtId = null;
 let changingUpNext = null;
 let pendingConfirmation = null;
+let editingSkill = 0;
 
 function makeId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -52,6 +120,7 @@ const state = {
     return {
       id: player.id,
       name: player.name,
+      skill: validSkill(player.skill),
       wins,
       losses,
       gamesPlayed: Number.isInteger(player.gamesPlayed) && player.gamesPlayed >= 0
@@ -95,6 +164,7 @@ const state = {
     savedMatches.reduce((max, match) => Number.isInteger(match?.number) ? Math.max(max, match.number + 1) : max, 1)
   ),
   recordScores: savedState?.recordScores !== false,
+  balanceMode: savedState?.balanceMode === true,
   sessionStarted: savedState?.sessionStarted === true,
   sessionEnded: savedState?.sessionEnded === true,
   setupInProgress: savedState?.setupInProgress === true,
@@ -105,7 +175,7 @@ const state = {
     .map((ids) => ids.filter((id) => typeof id === "string")),
   savedRoster: (Array.isArray(savedState?.savedRoster) ? savedState.savedRoster : savedState?.players ?? [])
     .filter((player) => player && typeof player.id === "string" && typeof player.name === "string")
-    .map((player) => ({ id: player.id, name: player.name }))
+    .map((player) => ({ id: player.id, name: player.name, skill: validSkill(player.skill) }))
 };
 
 if (state.courts.length === 0) {
@@ -119,7 +189,7 @@ function createCourt() {
 function saveState() {
   try {
     if (state.sessionStarted) {
-      state.savedRoster = state.players.map(({ id, name }) => ({ id, name }));
+      state.savedRoster = state.players.map(({ id, name, skill }) => ({ id, name, skill }));
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (error) {
@@ -176,7 +246,7 @@ function setStage(stage) {
 
 function prepareSession(useExistingPlayers) {
   state.players = useExistingPlayers
-    ? state.savedRoster.map(({ id, name }) => ({ id, name, wins: 0, losses: 0, gamesPlayed: 0 }))
+    ? state.savedRoster.map(({ id, name, skill }) => ({ id, name, skill: validSkill(skill), wins: 0, losses: 0, gamesPlayed: 0 }))
     : [];
   state.matches = [];
   state.nextMatchNumber = 1;
@@ -199,6 +269,10 @@ function startGame() {
     document.querySelector("#player-name").focus();
     return;
   }
+  if (state.balanceMode && state.players.filter((player) => validSkill(player.skill) > 0).length < required) {
+    document.querySelector("#setup-error").textContent = `Select star ratings for at least ${required} players before starting Balance mode.`;
+    return;
+  }
   state.sessionStarted = true;
   state.setupInProgress = false;
   state.courts = state.courts.map(() => createCourt());
@@ -209,7 +283,7 @@ function startGame() {
 }
 
 function endSession() {
-  state.savedRoster = state.players.map(({ id, name }) => ({ id, name }));
+  state.savedRoster = state.players.map(({ id, name, skill }) => ({ id, name, skill }));
   if (state.sessionStarted && !state.recordScores) {
     const amount = state.format === "singles" ? 2 : 4;
     state.courts.forEach((court) => {
@@ -318,9 +392,15 @@ function renderPlayers() {
     avatar.textContent = playerInitials(player.name);
     avatar.style.backgroundColor = COLORS[index % COLORS.length];
 
+    const identity = document.createElement("span");
+    identity.className = "player-identity";
     const name = document.createElement("span");
     name.className = "player-name";
     name.textContent = player.name;
+    identity.append(name);
+    if (state.balanceMode && state.setupInProgress) {
+      identity.append(makeSkillRating(player, (value) => updatePlayerSkill(player, value)));
+    }
 
     const games = document.createElement("span");
     games.className = "player-games";
@@ -347,7 +427,7 @@ function renderPlayers() {
     remove.addEventListener("click", () => removePlayer(player.id));
 
     actions.append(edit, remove);
-    item.append(avatar, name, games, actions);
+    item.append(avatar, identity, games, actions);
     playerList.append(item);
   });
 
@@ -465,7 +545,9 @@ function renderCourts() {
       } else {
         const message = document.createElement("p");
         message.className = "court-empty-message";
-        message.textContent = `Add ${Math.max(0, playersPerCourt - availableReplacementPlayers().length)} more players to the queue to prepare Up Next.`;
+        message.textContent = state.balanceMode && availableReplacementPlayers().some((player) => validSkill(player.skill) === 0)
+          ? "Edit unrated players to set a skill rating and prepare Up Next."
+          : `Add ${Math.max(0, playersPerCourt - matchEligiblePlayers().length)} more players to the queue to prepare Up Next.`;
         empty.append(message);
       }
       const actions = document.createElement("div");
@@ -480,7 +562,7 @@ function renderCourts() {
       choose.className = "secondary-button court-choose-players";
       choose.type = "button";
       choose.textContent = "Choose Players";
-      choose.disabled = court.playerIds.length > 0 || availableReplacementPlayers().length < playersPerCourt;
+      choose.disabled = court.playerIds.length > 0 || matchEligiblePlayers().length < playersPerCourt;
       choose.addEventListener("click", () => openChoosePlayersDialog(court.id));
       actions.append(startNext, choose);
       empty.append(actions);
@@ -515,6 +597,10 @@ function renderCourts() {
     button.classList.toggle("is-selected", selected);
     button.setAttribute("aria-pressed", String(selected));
   });
+  document.querySelector("#balance-mode").checked = state.balanceMode;
+  document.querySelector("#setup-hint-text").textContent += state.balanceMode
+    ? " Select the stars under each player's name to balance matchups."
+    : "";
 }
 
 function makeCourtNextPreview(playerIds, teamSize) {
@@ -656,11 +742,14 @@ function makeTeam(players, className, courtId, courtNumber) {
     const name = document.createElement("span");
     name.className = "team-player-name";
     name.textContent = player.name;
+    const identity = document.createElement("span");
+    identity.className = "team-player-identity";
+    identity.append(name);
     const change = document.createElement("span");
     change.className = "team-player-change";
     change.setAttribute("aria-hidden", "true");
     change.textContent = "↻";
-    entry.append(avatar, name, change);
+    entry.append(avatar, identity, change);
     team.append(entry);
   });
   return team;
@@ -986,6 +1075,51 @@ function candidateMatchScore(ids, teamSize, generatedMatches) {
   return score * 1000 + ids.reduce((total, id) => total + (playerById(id)?.gamesPlayed ?? 0), 0);
 }
 
+function skillGap(ids, teamSize) {
+  const teamTotal = (teamIds) => teamIds.reduce((total, id) =>
+    total + validSkill(playerById(id)?.skill), 0);
+  return Math.abs(teamTotal(ids.slice(0, teamSize)) - teamTotal(ids.slice(teamSize)));
+}
+
+function bestMatchFromPool(pool, amount, generatedMatches = []) {
+  const teamSize = amount / 2;
+  let bestIds = null;
+  let bestGap = Infinity;
+  let bestScore = Infinity;
+  candidatePlayerSets(pool, amount).forEach((selected) => {
+    candidateTeamOrientations(selected.map((player) => player.id), teamSize).forEach((ids) => {
+      const gap = state.balanceMode ? skillGap(ids, teamSize) : 0;
+      const score = candidateMatchScore(ids, teamSize, generatedMatches);
+      if (gap < bestGap || (gap === bestGap && score < bestScore)) {
+        bestGap = gap;
+        bestScore = score;
+        bestIds = ids;
+      }
+    });
+  });
+  return bestIds;
+}
+
+function bestOrientation(ids, teamSize, excludedIds = null) {
+  let options = candidateTeamOrientations(ids, teamSize)
+    .filter((candidate) => !excludedIds || teamSize === 1
+      || (!sameTeamSet(candidate.slice(0, teamSize), excludedIds.slice(0, teamSize))
+        && !sameTeamSet(candidate.slice(0, teamSize), excludedIds.slice(teamSize))));
+  if (state.balanceMode && excludedIds) {
+    const currentGap = skillGap(ids, teamSize);
+    options = options.filter((candidate) => skillGap(candidate, teamSize) <= currentGap);
+  }
+  if (options.length === 0) return ids;
+  const generatedMatches = state.upNextMatches.filter((match) => match !== excludedIds);
+  return options.reduce((best, candidate) => {
+    const gap = state.balanceMode ? skillGap(candidate, teamSize) : 0;
+    const bestGap = state.balanceMode ? skillGap(best, teamSize) : 0;
+    return gap < bestGap || (gap === bestGap
+      && candidateMatchScore(candidate, teamSize, generatedMatches) < candidateMatchScore(best, teamSize, generatedMatches))
+      ? candidate : best;
+  });
+}
+
 function candidateTeamOrientations(ids, teamSize) {
   if (teamSize === 1) return [ids, [...ids].reverse()];
   const pairings = teamPairings(ids);
@@ -1028,24 +1162,13 @@ function candidatePlayerSets(pool, amount) {
 function buildUpNext(fillAll = false) {
   const previous = JSON.stringify(state.upNextMatches);
   const amount = state.format === "singles" ? 2 : 4;
-  let pool = availableReplacementPlayers();
+  let pool = matchEligiblePlayers();
   const count = state.sessionStarted
     ? (fillAll ? Math.floor(pool.length / amount) : Math.min(1, Math.floor(pool.length / amount)))
     : 0;
   const matches = [];
   for (let index = 0; index < count; index += 1) {
-    const teamSize = amount / 2;
-    let bestIds = null;
-    let bestScore = Infinity;
-    candidatePlayerSets(pool, amount).forEach((selected) => {
-      candidateTeamOrientations(selected.map((player) => player.id), teamSize).forEach((ids) => {
-        const score = candidateMatchScore(ids, teamSize, matches);
-        if (score < bestScore) {
-          bestScore = score;
-          bestIds = ids;
-        }
-      });
-    });
+    const bestIds = bestMatchFromPool(pool, amount, matches);
     if (!bestIds) break;
     matches.push(bestIds);
     const selectedIds = new Set(bestIds);
@@ -1056,15 +1179,18 @@ function buildUpNext(fillAll = false) {
 
 function availableForNewUpNext() {
   const scheduledIds = new Set(state.upNextMatches.flat());
-  return availableReplacementPlayers().filter((player) => !scheduledIds.has(player.id));
+  return matchEligiblePlayers().filter((player) => !scheduledIds.has(player.id));
 }
 
 function addUpNextMatch() {
   const amount = state.format === "singles" ? 2 : 4;
   const pool = availableForNewUpNext();
   if (!state.sessionStarted || pool.length < amount) return;
-  const players = shuffle(selectFairPlayers(pool, amount));
-  state.upNextMatches.push(players.map((player) => player.id));
+  const ids = state.balanceMode
+    ? bestMatchFromPool(pool, amount, state.upNextMatches)
+    : shuffle(selectFairPlayers(pool, amount)).map((player) => player.id);
+  if (!ids) return;
+  state.upNextMatches.push(ids);
   saveState();
   render();
 }
@@ -1073,6 +1199,12 @@ function rebuildUpNextMatch(matchIndex) {
   const ids = state.upNextMatches[matchIndex];
   if (!ids || ids.length < 2) return;
   const teamSize = state.format === "singles" ? 1 : 2;
+  if (state.balanceMode) {
+    state.upNextMatches[matchIndex] = bestOrientation(ids, teamSize, ids);
+    saveState();
+    render();
+    return;
+  }
   const currentTeam = new Set(ids.slice(0, teamSize));
   let shuffled = shuffle(ids);
   for (let attempt = 0; attempt < 8 && shuffled.slice(0, teamSize).every((id) => currentTeam.has(id)); attempt += 1) {
@@ -1100,7 +1232,7 @@ function ensureUpNext() {
     return previous !== "[]";
   }
   const amount = state.format === "singles" ? 2 : 4;
-  const availableIds = new Set(availableReplacementPlayers().map((player) => player.id));
+  const availableIds = new Set(matchEligiblePlayers().map((player) => player.id));
   const usedIds = new Set();
   state.upNextMatches = state.upNextMatches.filter((ids) => {
     if (ids.length !== amount || new Set(ids).size !== amount
@@ -1148,7 +1280,7 @@ function renderUpNext() {
   const amount = state.format === "singles" ? 2 : 4;
   const matches = state.upNextMatches;
   document.querySelector("#rebuild-all-up-next").disabled = !state.sessionStarted
-    || availableReplacementPlayers().length < amount;
+    || matchEligiblePlayers().length < amount;
   document.querySelector("#add-up-next-match").disabled = !state.sessionStarted
     || availableForNewUpNext().length < amount;
   if (matches.length === 0) {
@@ -1165,8 +1297,10 @@ function renderUpNext() {
     heading.append(title);
     const empty = document.createElement("p");
     empty.className = "up-next-empty";
-    const missing = Math.max(0, amount - availableReplacementPlayers().length);
-    empty.textContent = `Add ${missing} more ${missing === 1 ? "player" : "players"} to the queue to build the next match.`;
+    const missing = Math.max(0, amount - matchEligiblePlayers().length);
+    empty.textContent = state.balanceMode && availableReplacementPlayers().some((player) => validSkill(player.skill) === 0)
+      ? "Edit unrated players to set a skill rating and build the next match."
+      : `Add ${missing} more ${missing === 1 ? "player" : "players"} to the queue to build the next match.`;
     card.append(heading, empty);
     list.append(card);
     return;
@@ -1248,11 +1382,14 @@ function renderUpNext() {
       avatar.setAttribute("aria-hidden", "true");
       const name = document.createElement("strong");
       name.textContent = player.name;
+      const identity = document.createElement("span");
+      identity.className = "up-next-player-identity";
+      identity.append(name);
       const changeIcon = document.createElement("span");
       changeIcon.className = "up-next-player-change";
       changeIcon.textContent = "↻";
       changeIcon.setAttribute("aria-hidden", "true");
-      row.append(avatar, name, changeIcon);
+      row.append(avatar, identity, changeIcon);
       (index < amount / 2 ? teamA : teamB).append(row);
     });
     match.append(teamA, teamB);
@@ -1278,7 +1415,7 @@ function openChangeUpNextDialog(matchIndex, currentId) {
   const ids = state.upNextMatches[matchIndex];
   const currentPlayer = playerById(currentId);
   if (!ids?.includes(currentId) || !currentPlayer) return;
-  const replacements = availableReplacementPlayers().filter((player) => player.id !== currentId);
+  const replacements = matchEligiblePlayers().filter((player) => player.id !== currentId);
   if (replacements.length === 0) return;
 
   changingUpNext = { matchIndex, currentId };
@@ -1299,7 +1436,7 @@ function openChangeUpNextDialog(matchIndex, currentId) {
 function changeUpNextPlayer(matchIndex, currentId, replacementId) {
   const ids = state.upNextMatches[matchIndex];
   const slot = ids?.indexOf(currentId) ?? -1;
-  const availableIds = new Set(availableReplacementPlayers().map((player) => player.id));
+  const availableIds = new Set(matchEligiblePlayers().map((player) => player.id));
   if (slot < 0 || currentId === replacementId || !availableIds.has(replacementId)) return false;
 
   const sameMatchSlot = ids.indexOf(replacementId);
@@ -1323,6 +1460,10 @@ function availableReplacementPlayers() {
   return state.players.filter((player) => !assigned.has(player.id));
 }
 
+function matchEligiblePlayers() {
+  return availableReplacementPlayers().filter((player) => !state.balanceMode || validSkill(player.skill) > 0);
+}
+
 function openReplaceDialog(courtId, playerId) {
   const court = state.courts.find((item) => item.id === courtId);
   const player = playerById(playerId);
@@ -1334,7 +1475,7 @@ function openReplaceDialog(courtId, playerId) {
 
   const select = document.querySelector("#replacement-player");
   select.replaceChildren();
-  const available = availableReplacementPlayers().sort((a, b) => a.name.localeCompare(b.name));
+  const available = matchEligiblePlayers().sort((a, b) => a.name.localeCompare(b.name));
   available.forEach((candidate) => {
     const option = document.createElement("option");
     option.value = candidate.id;
@@ -1353,7 +1494,7 @@ function openReplaceDialog(courtId, playerId) {
 function replaceCourtPlayer(courtId, playerId, replacementId) {
   const court = state.courts.find((item) => item.id === courtId);
   const slot = court?.playerIds.indexOf(playerId) ?? -1;
-  if (slot < 0 || !availableReplacementPlayers().some((player) => player.id === replacementId)) return false;
+  if (slot < 0 || !matchEligiblePlayers().some((player) => player.id === replacementId)) return false;
 
   const completed = Boolean(court.winner || state.matches.some((match) => match.id === court.matchId));
   court.playerIds[slot] = replacementId;
@@ -1368,8 +1509,9 @@ function replaceCourtPlayer(courtId, playerId, replacementId) {
 
 function randomizeAll() {
   const amount = state.format === "singles" ? 2 : 4;
-  let pool = [...state.players];
+  let pool = state.balanceMode ? state.players.filter((player) => validSkill(player.skill) > 0) : [...state.players];
   let filled = 0;
+  const generatedMatches = [];
   state.courts.forEach((court) => {
     const completed = Boolean(court.winner || state.matches.some((match) => match.id === court.matchId));
     if (!state.recordScores && !court.matchId && court.playerIds.length === amount) {
@@ -1381,10 +1523,13 @@ function randomizeAll() {
     court.winner = null;
     court.matchId = null;
     if (pool.length >= amount) {
-      const selectedPlayers = selectFairPlayers(pool, amount);
-      const selectedIds = new Set(selectedPlayers.map((player) => player.id));
+      const ids = state.balanceMode
+        ? bestMatchFromPool(pool, amount, generatedMatches)
+        : shuffle(selectFairPlayers(pool, amount)).map((player) => player.id);
+      const selectedIds = new Set(ids);
       pool = pool.filter((player) => !selectedIds.has(player.id));
-      court.playerIds = shuffle(selectedPlayers).map((player) => player.id);
+      court.playerIds = ids;
+      generatedMatches.push(ids);
       court.startedAt = Date.now();
       if (court.round === 0 || completed) court.round += 1;
       filled += 1;
@@ -1418,7 +1563,7 @@ function clearCourt(courtId) {
 function openChoosePlayersDialog(courtId) {
   const court = state.courts.find((item) => item.id === courtId);
   const amount = state.format === "singles" ? 2 : 4;
-  const available = availableReplacementPlayers();
+  const available = matchEligiblePlayers();
   if (!court || court.playerIds.length > 0 || available.length < amount) return;
 
   choosingCourtId = courtId;
@@ -1479,7 +1624,7 @@ function sendUpNextToCourt(courtId, matchIndex = 0) {
   }
   const nextIds = state.upNextMatches[matchIndex];
   const amount = state.format === "singles" ? 2 : 4;
-  const availableIds = new Set(availableReplacementPlayers().map((player) => player.id));
+  const availableIds = new Set(matchEligiblePlayers().map((player) => player.id));
   if (!nextIds || nextIds.length !== amount || !nextIds.every((id) => availableIds.has(id))) {
     if (ensureUpNext()) saveState();
     render();
@@ -1503,6 +1648,15 @@ function sendUpNext(matchIndex = 0) {
 function openEditDialog(player) {
   document.querySelector("#edit-player-id").value = player.id;
   document.querySelector("#edit-player-name").value = player.name;
+  editingSkill = validSkill(player.skill);
+  const rating = document.querySelector("#edit-player-rating");
+  const renderRating = () => rating.replaceChildren(makeSkillRating({ ...player, skill: editingSkill }, (value) => {
+    editingSkill = value;
+    renderRating();
+  }));
+  renderRating();
+  rating.hidden = !state.balanceMode;
+  document.querySelector(".edit-skill-label").hidden = !state.balanceMode;
   editDialog.showModal();
   document.querySelector("#edit-player-name").focus();
 }
@@ -1605,6 +1759,11 @@ document.querySelector("#record-score").addEventListener("change", (event) => {
   saveState();
   render();
 });
+document.querySelector("#balance-mode").addEventListener("change", (event) => {
+  state.balanceMode = event.target.checked;
+  saveState();
+  render();
+});
 
 document.querySelector("#add-player-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -1616,7 +1775,11 @@ document.querySelector("#add-player-form").addEventListener("submit", (event) =>
     input.focus();
     return;
   }
-  state.players.push({ id: makeId(), name, wins: 0, losses: 0, gamesPlayed: 0 });
+  state.players.unshift({
+    id: makeId(), name,
+    skill: 0,
+    wins: 0, losses: 0, gamesPlayed: 0
+  });
   input.value = "";
   document.querySelector("#setup-error").textContent = "";
   showNotice("");
@@ -1637,6 +1800,10 @@ document.querySelector("#edit-player-form").addEventListener("submit", (event) =
   }
   player.name = name;
   editDialog.close();
+  if (state.balanceMode && player.skill !== editingSkill) {
+    updatePlayerSkill(player, editingSkill);
+    return;
+  }
   saveState();
   render();
 });
@@ -1650,7 +1817,7 @@ document.querySelector("#replace-player-form").addEventListener("submit", (event
 });
 document.querySelector("#random-replacement").addEventListener("click", () => {
   if (!activeReplacement) return;
-  const available = availableReplacementPlayers();
+  const available = matchEligiblePlayers();
   if (available.length === 0) return;
   const player = available[Math.floor(Math.random() * available.length)];
   if (replaceCourtPlayer(activeReplacement.courtId, activeReplacement.playerId, player.id)) replaceDialog.close();
@@ -1663,11 +1830,13 @@ document.querySelector("#choose-players-form").addEventListener("submit", (event
   const court = state.courts.find((item) => item.id === choosingCourtId);
   const amount = state.format === "singles" ? 2 : 4;
   const selectedIds = [...document.querySelectorAll("#choose-players-list input:checked")].map((input) => input.value);
-  const availableIds = new Set(availableReplacementPlayers().map((player) => player.id));
+  const availableIds = new Set(matchEligiblePlayers().map((player) => player.id));
   if (!court || court.playerIds.length > 0 || selectedIds.length !== amount
     || new Set(selectedIds).size !== amount || !selectedIds.every((id) => availableIds.has(id))) return;
   choosePlayersDialog.close();
-  assignPlayersToCourt(court, shuffle(selectedIds));
+  assignPlayersToCourt(court, state.balanceMode
+    ? bestOrientation(selectedIds, amount / 2)
+    : shuffle(selectedIds));
   showNotice(`Players were assigned to Court ${state.courts.indexOf(court) + 1}.`);
 });
 document.querySelector("#cancel-choose-players").addEventListener("click", () => choosePlayersDialog.close());

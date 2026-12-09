@@ -93,6 +93,11 @@
                   <input id="record-score" type="checkbox" checked>
                   <span class="score-switch" aria-hidden="true"></span>
                 </label>
+                <label class="score-control" for="balance-mode">
+                  <span>BALANCE MODE</span>
+                  <input id="balance-mode" type="checkbox">
+                  <span class="score-switch" aria-hidden="true"></span>
+                </label>
               </div>
               <div class="setup-hint">
                 <span class="hint-spark" aria-hidden="true">✳</span>
@@ -211,9 +216,11 @@
     <dialog class="edit-dialog" id="edit-dialog">
       <form id="edit-player-form" method="dialog">
         <p class="eyebrow">UPDATE PLAYER</p>
-        <h2>Edit name</h2>
+        <h2>Edit player</h2>
         <label for="edit-player-name">Player name</label>
         <input id="edit-player-name" name="name" type="text" maxlength="32" required>
+        <span class="edit-skill-label" id="edit-skill-label" hidden>Skill rating</span>
+        <div id="edit-player-rating" aria-labelledby="edit-skill-label" hidden></div>
         <input id="edit-player-id" name="id" type="hidden">
         <div class="dialog-actions">
           <button class="secondary-button" value="cancel" type="button" id="cancel-edit">Cancel</button>
