@@ -113,6 +113,7 @@
             </div>
             <div class="court-grid" id="court-grid"></div>
             <div class="up-next-toolbar">
+              <button id="manage-players" class="manage-players-button" type="button">Manage players</button>
               <button id="add-up-next-match" class="up-next-add-match" type="button">+ Add Match</button>
               <button id="rebuild-all-up-next" class="up-next-rebuild-all" type="button" aria-label="Rebuild all Up Next matches">↻ Rebuild All</button>
             </div>
@@ -122,7 +123,10 @@
                   <div>
                     <h2>Available Players <span class="count-pill" id="player-count">0</span></h2>
                   </div>
-                  <span class="roster-icon" aria-hidden="true">♟</span>
+                  <div class="roster-heading-actions">
+                    <button id="check-in-all" class="check-in-all-button" type="button">Check in all</button>
+                    <span class="roster-icon" aria-hidden="true">♟</span>
+                  </div>
                 </div>
 
                 <form class="add-player-form" id="add-player-form">
@@ -221,12 +225,35 @@
         <input id="edit-player-name" name="name" type="text" maxlength="32" required>
         <span class="edit-skill-label" id="edit-skill-label" hidden>Skill rating</span>
         <div id="edit-player-rating" aria-labelledby="edit-skill-label" hidden></div>
+        <p class="edit-player-error" id="edit-player-error" role="status" aria-live="polite"></p>
         <input id="edit-player-id" name="id" type="hidden">
         <div class="dialog-actions">
           <button class="secondary-button" value="cancel" type="button" id="cancel-edit">Cancel</button>
           <button class="primary-button" value="save" type="submit">Save changes</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog class="manage-players-dialog" id="manage-players-dialog" aria-labelledby="manage-players-title">
+      <div class="manage-players-heading">
+        <div>
+          <p class="eyebrow">PICKUP SESSION</p>
+          <h2 id="manage-players-title">Manage players</h2>
+        </div>
+        <button class="icon-button" id="close-manage-players" type="button" aria-label="Close manage players">&times;</button>
+      </div>
+      <form class="manage-add-form" id="manage-add-player-form">
+        <label for="manage-player-name">Add player</label>
+        <div class="manage-add-name-row">
+          <input id="manage-player-name" name="name" type="text" maxlength="32" placeholder="Player name" autocomplete="off" required>
+          <button class="primary-button" type="submit">Add player</button>
+        </div>
+        <span class="manage-skill-label" id="manage-skill-label">Skill rating</span>
+        <div id="manage-new-player-rating" aria-labelledby="manage-skill-label"></div>
+        <p class="manage-player-error" id="manage-player-error" role="status" aria-live="polite"></p>
+      </form>
+      <p class="manage-player-error" id="manage-list-error" role="status" aria-live="polite"></p>
+      <ul class="manage-player-list" id="manage-player-list" aria-live="polite"></ul>
     </dialog>
 
     <dialog class="replace-dialog" id="replace-dialog" aria-labelledby="replace-title">
@@ -241,7 +268,7 @@
         <p class="replace-description" id="replace-description"></p>
         <label for="replacement-player">Choose a player</label>
         <select id="replacement-player" required></select>
-        <p class="replace-empty" id="replace-empty" hidden>No players are free. Add a player or clear another court first.</p>
+        <p class="replace-empty" id="replace-empty" hidden>No players are free. Clear another court first.</p>
         <div class="replace-actions">
           <button class="secondary-button" id="random-replacement" type="button">Pick randomly</button>
           <button class="primary-button" id="save-replacement" type="submit">Change player</button>

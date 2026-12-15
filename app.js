@@ -78,6 +78,7 @@ const playerList = document.querySelector("#player-list");
 const courtGrid = document.querySelector("#court-grid");
 const notice = document.querySelector("#notice");
 const editDialog = document.querySelector("#edit-dialog");
+const managePlayersDialog = document.querySelector("#manage-players-dialog");
 const replaceDialog = document.querySelector("#replace-dialog");
 const choosePlayersDialog = document.querySelector("#choose-players-dialog");
 const changeUpNextDialog = document.querySelector("#change-up-next-dialog");
@@ -91,6 +92,7 @@ let choosingCourtId = null;
 let changingUpNext = null;
 let pendingConfirmation = null;
 let editingSkill = 0;
+let manageNewSkill = 0;
 
 function makeId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -121,6 +123,8 @@ const state = {
       id: player.id,
       name: player.name,
       skill: validSkill(player.skill),
+      checkedIn: player.checkedIn === true,
+      checkedOut: player.checkedOut === true,
       wins,
       losses,
       gamesPlayed: Number.isInteger(player.gamesPlayed) && player.gamesPlayed >= 0
@@ -175,6 +179,9 @@ const state = {
     .map((ids) => ids.filter((id) => typeof id === "string")),
   savedRoster: (Array.isArray(savedState?.savedRoster) ? savedState.savedRoster : savedState?.players ?? [])
     .filter((player) => player && typeof player.id === "string" && typeof player.name === "string")
+    .map((player) => ({ id: player.id, name: player.name, skill: validSkill(player.skill) })),
+  sessionUncheckedPlayers: (Array.isArray(savedState?.sessionUncheckedPlayers) ? savedState.sessionUncheckedPlayers : [])
+    .filter((player) => player && typeof player.id === "string" && typeof player.name === "string")
     .map((player) => ({ id: player.id, name: player.name, skill: validSkill(player.skill) }))
 };
 
@@ -189,7 +196,8 @@ function createCourt() {
 function saveState() {
   try {
     if (state.sessionStarted) {
-      state.savedRoster = state.players.map(({ id, name, skill }) => ({ id, name, skill }));
+      state.savedRoster = [...state.players, ...state.sessionUncheckedPlayers]
+        .map(({ id, name, skill }) => ({ id, name, skill }));
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (error) {
@@ -246,8 +254,9 @@ function setStage(stage) {
 
 function prepareSession(useExistingPlayers) {
   state.players = useExistingPlayers
-    ? state.savedRoster.map(({ id, name, skill }) => ({ id, name, skill: validSkill(skill), wins: 0, losses: 0, gamesPlayed: 0 }))
+    ? state.savedRoster.map(({ id, name, skill }) => ({ id, name, skill: validSkill(skill), checkedIn: false, checkedOut: false, wins: 0, losses: 0, gamesPlayed: 0 }))
     : [];
+  state.sessionUncheckedPlayers = [];
   state.matches = [];
   state.nextMatchNumber = 1;
   state.upNextMatches = [];
@@ -269,10 +278,19 @@ function startGame() {
     document.querySelector("#player-name").focus();
     return;
   }
-  if (state.balanceMode && state.players.filter((player) => validSkill(player.skill) > 0).length < required) {
-    document.querySelector("#setup-error").textContent = `Select star ratings for at least ${required} players before starting Balance mode.`;
+  const checkedInPlayers = state.players.filter((player) => player.checkedIn);
+  if (checkedInPlayers.length < required) {
+    document.querySelector("#setup-error").textContent = `Check in at least ${required} players for ${state.format}.`;
     return;
   }
+  if (state.balanceMode && checkedInPlayers.some((player) => validSkill(player.skill) === 0)) {
+    document.querySelector("#setup-error").textContent = "Select star ratings for all checked-in players before starting Balance mode.";
+    return;
+  }
+  state.sessionUncheckedPlayers = state.players.filter((player) => !player.checkedIn)
+    .map(({ id, name, skill }) => ({ id, name, skill }));
+  checkedInPlayers.forEach((player) => { player.checkedOut = false; });
+  state.players = checkedInPlayers;
   state.sessionStarted = true;
   state.setupInProgress = false;
   state.courts = state.courts.map(() => createCourt());
@@ -283,7 +301,8 @@ function startGame() {
 }
 
 function endSession() {
-  state.savedRoster = state.players.map(({ id, name, skill }) => ({ id, name, skill }));
+  state.savedRoster = [...state.players, ...state.sessionUncheckedPlayers]
+    .map(({ id, name, skill }) => ({ id, name, skill }));
   if (state.sessionStarted && !state.recordScores) {
     const amount = state.format === "singles" ? 2 : 4;
     state.courts.forEach((court) => {
@@ -297,6 +316,7 @@ function endSession() {
   state.sessionStarted = false;
   state.sessionEnded = true;
   state.setupInProgress = false;
+  state.sessionUncheckedPlayers = [];
   state.upNextMatches = [];
   state.courts = state.courts.map(() => createCourt());
   saveState();
@@ -342,6 +362,10 @@ function playerById(id) {
   return state.players.find((player) => player.id === id);
 }
 
+function activePlayers() {
+  return state.players.filter((player) => !player.checkedOut);
+}
+
 function pointDifferentialFor(player) {
   return state.matches.reduce((total, match) => {
     const playerIndex = match.playerIds.indexOf(player.id);
@@ -382,7 +406,7 @@ function renderPlayers() {
   const activeIds = new Set(state.courts.flatMap((court) => court.playerIds));
   const queuedPlayers = state.players
     .map((player, index) => ({ player, index }))
-    .filter(({ player }) => !activeIds.has(player.id));
+    .filter(({ player }) => !player.checkedOut && !activeIds.has(player.id));
   queuedPlayers.forEach(({ player, index }) => {
     const item = document.createElement("li");
     item.className = "player-row";
@@ -410,36 +434,62 @@ function renderPlayers() {
     const actions = document.createElement("span");
     actions.className = "row-actions";
 
-    const edit = document.createElement("button");
-    edit.className = "icon-button";
-    edit.type = "button";
-    edit.setAttribute("aria-label", `Edit ${player.name}`);
-    edit.title = "Edit player";
-    edit.textContent = "✎";
-    edit.addEventListener("click", () => openEditDialog(player));
+    if (state.setupInProgress) {
+      const checkIn = document.createElement("button");
+      checkIn.className = `check-in-button${player.checkedIn ? " is-checked-in" : ""}`;
+      checkIn.type = "button";
+      checkIn.dataset.playerId = player.id;
+      checkIn.textContent = player.checkedIn ? "Checked-In" : "Check-In";
+      checkIn.setAttribute("aria-label", `${player.checkedIn ? "Uncheck" : "Check in"} ${player.name}`);
+      checkIn.setAttribute("aria-pressed", String(player.checkedIn));
+      checkIn.addEventListener("click", () => {
+        player.checkedIn = !player.checkedIn;
+        document.querySelector("#setup-error").textContent = "";
+        saveState();
+        render();
+        [...document.querySelectorAll(".check-in-button")]
+          .find((button) => button.dataset.playerId === player.id)?.focus();
+      });
+      item.append(avatar, identity, games, checkIn, actions);
+    } else {
+      item.append(avatar, identity, games);
+    }
 
-    const remove = document.createElement("button");
-    remove.className = "icon-button delete-player";
-    remove.type = "button";
-    remove.setAttribute("aria-label", `Remove ${player.name}`);
-    remove.title = "Remove player";
-    remove.textContent = "×";
-    remove.addEventListener("click", () => removePlayer(player.id));
+    if (state.setupInProgress) {
+      const edit = document.createElement("button");
+      edit.className = "icon-button";
+      edit.type = "button";
+      edit.setAttribute("aria-label", `Edit ${player.name}`);
+      edit.title = "Edit player";
+      edit.textContent = "✎";
+      edit.addEventListener("click", () => openEditDialog(player));
 
-    actions.append(edit, remove);
-    item.append(avatar, identity, games, actions);
+      const remove = document.createElement("button");
+      remove.className = "icon-button delete-player";
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Remove ${player.name}`);
+      remove.title = "Remove player";
+      remove.textContent = "×";
+      remove.addEventListener("click", () => removePlayer(player.id));
+
+      actions.append(edit, remove);
+    }
     playerList.append(item);
   });
 
   document.querySelector("#player-count").textContent = queuedPlayers.length;
+  const checkInAll = document.querySelector("#check-in-all");
+  checkInAll.disabled = !state.setupInProgress || state.players.length === 0
+    || state.players.every((player) => player.checkedIn);
   const emptyRoster = document.querySelector("#empty-roster");
   emptyRoster.hidden = queuedPlayers.length > 0;
-  emptyRoster.querySelector("p").textContent = state.players.length === 0
-    ? "Your crew will show up here."
+  const noActivePlayers = activePlayers().length === 0;
+  emptyRoster.querySelector("p").textContent = noActivePlayers
+    ? state.setupInProgress ? "Your crew will show up here." : "No players available."
     : "Everyone is on court.";
-  emptyRoster.querySelector("span:last-child").textContent = state.players.length === 0
-    ? "Add at least 2 players to get started."
-    : "Add a player to join the queue.";
+  emptyRoster.querySelector("span:last-child").textContent = noActivePlayers
+    ? state.setupInProgress ? "Add at least 2 players to get started." : "Use Manage players to add or restore someone."
+    : state.setupInProgress ? "Add a player to join the queue." : "Players will return here when a court opens.";
 }
 
 function formatCourtElapsed(startedAt, now = Date.now()) {
@@ -545,9 +595,7 @@ function renderCourts() {
       } else {
         const message = document.createElement("p");
         message.className = "court-empty-message";
-        message.textContent = state.balanceMode && availableReplacementPlayers().some((player) => validSkill(player.skill) === 0)
-          ? "Edit unrated players to set a skill rating and prepare Up Next."
-          : `Add ${Math.max(0, playersPerCourt - matchEligiblePlayers().length)} more players to the queue to prepare Up Next.`;
+        message.textContent = "Not enough available players to prepare Up Next.";
         empty.append(message);
       }
       const actions = document.createElement("div");
@@ -964,31 +1012,40 @@ function confirmAction(title, message, action, confirmLabel) {
 
 function renderResults(list = document.querySelector("#results-list")) {
   list.replaceChildren();
-  if (state.players.length === 0) {
+  const eligiblePlayers = activePlayers();
+  const checkedOutPlayers = state.players.filter((player) => player.checkedOut);
+  if (eligiblePlayers.length === 0 && checkedOutPlayers.length === 0) {
     const empty = document.createElement("li");
     empty.className = "results-empty";
-    empty.textContent = "Add players to see the session standings.";
+    empty.textContent = "No players to show in the results.";
     list.append(empty);
     return;
   }
 
-  const rankedPlayers = rankPlayers(state.players);
+  const rankedPlayers = rankPlayers(eligiblePlayers);
   const recordCounts = new Map();
   rankedPlayers.forEach((player) => {
     const record = `${player.wins}:${player.gamesPlayed}`;
     recordCounts.set(record, (recordCounts.get(record) || 0) + 1);
   });
 
-  rankedPlayers.forEach((player, index) => {
+  [...rankedPlayers, ...checkedOutPlayers].forEach((player, index) => {
+    const checkedOut = player.checkedOut === true;
     const item = document.createElement("li");
-    item.className = `result-row${index < 3 ? ` result-place-${index + 1}` : ""}`;
+    item.className = "result-row";
+    if (checkedOut) {
+      item.classList.add("result-checked-out");
+      if (index === rankedPlayers.length) item.classList.add("is-first-checked-out");
+    } else if (index < 3) {
+      item.classList.add(`result-place-${index + 1}`);
+    }
 
     const rank = document.createElement("span");
     rank.className = "result-rank";
     const medals = ["🥇", "🥈", "🥉"];
-    rank.textContent = index < medals.length ? medals[index] : String(index + 1);
-    rank.classList.toggle("result-rank-medal", index < medals.length);
-    rank.setAttribute("aria-label", `Place ${index + 1}`);
+    rank.textContent = checkedOut ? "-" : index < medals.length ? medals[index] : String(index + 1);
+    rank.classList.toggle("result-rank-medal", !checkedOut && index < medals.length);
+    rank.setAttribute("aria-label", checkedOut ? "Unranked, checked out" : `Place ${index + 1}`);
 
     const playerInfo = document.createElement("div");
     playerInfo.className = "result-player-info";
@@ -1001,7 +1058,9 @@ function renderResults(list = document.querySelector("#results-list")) {
     const metrics = document.createElement("span");
     metrics.className = "result-metrics";
     metrics.textContent = `${winRate}% win rate · ${gamesPlayed} ${gamesPlayed === 1 ? "game" : "games"}`;
-    if (recordCounts.get(`${player.wins}:${player.gamesPlayed}`) > 1) {
+    if (checkedOut) {
+      metrics.textContent += " · Checked out";
+    } else if (recordCounts.get(`${player.wins}:${player.gamesPlayed}`) > 1) {
       metrics.textContent += ` · Point differential: ${player.pointDifferential > 0 ? "+" : ""}${player.pointDifferential}`;
     }
     playerInfo.append(name, metrics);
@@ -1297,10 +1356,7 @@ function renderUpNext() {
     heading.append(title);
     const empty = document.createElement("p");
     empty.className = "up-next-empty";
-    const missing = Math.max(0, amount - matchEligiblePlayers().length);
-    empty.textContent = state.balanceMode && availableReplacementPlayers().some((player) => validSkill(player.skill) === 0)
-      ? "Edit unrated players to set a skill rating and build the next match."
-      : `Add ${missing} more ${missing === 1 ? "player" : "players"} to the queue to build the next match.`;
+    empty.textContent = "Not enough available players to build the next match.";
     card.append(heading, empty);
     list.append(card);
     return;
@@ -1457,7 +1513,7 @@ function changeUpNextPlayer(matchIndex, currentId, replacementId) {
 
 function availableReplacementPlayers() {
   const assigned = new Set(state.courts.flatMap((court) => court.playerIds));
-  return state.players.filter((player) => !assigned.has(player.id));
+  return activePlayers().filter((player) => !assigned.has(player.id));
 }
 
 function matchEligiblePlayers() {
@@ -1509,7 +1565,7 @@ function replaceCourtPlayer(courtId, playerId, replacementId) {
 
 function randomizeAll() {
   const amount = state.format === "singles" ? 2 : 4;
-  let pool = state.balanceMode ? state.players.filter((player) => validSkill(player.skill) > 0) : [...state.players];
+  let pool = state.balanceMode ? activePlayers().filter((player) => validSkill(player.skill) > 0) : activePlayers();
   let filled = 0;
   const generatedMatches = [];
   state.courts.forEach((court) => {
@@ -1540,8 +1596,7 @@ function randomizeAll() {
   });
   const shortfall = state.courts.length - filled;
   if (shortfall > 0) {
-    const additionalPlayers = state.courts.length * amount - state.players.length;
-    showNotice(`Not enough players to fill every court. ${filled} ${filled === 1 ? "court was" : "courts were"} randomized; add ${additionalPlayers} more player${additionalPlayers === 1 ? "" : "s"} to fill the rest.`);
+    showNotice(`Not enough players to fill every court. ${filled} ${filled === 1 ? "court was" : "courts were"} randomized.`);
   } else {
     showNotice("");
   }
@@ -1648,6 +1703,7 @@ function sendUpNext(matchIndex = 0) {
 function openEditDialog(player) {
   document.querySelector("#edit-player-id").value = player.id;
   document.querySelector("#edit-player-name").value = player.name;
+  document.querySelector("#edit-player-error").textContent = "";
   editingSkill = validSkill(player.skill);
   const rating = document.querySelector("#edit-player-rating");
   const renderRating = () => rating.replaceChildren(makeSkillRating({ ...player, skill: editingSkill }, (value) => {
@@ -1655,10 +1711,133 @@ function openEditDialog(player) {
     renderRating();
   }));
   renderRating();
-  rating.hidden = !state.balanceMode;
-  document.querySelector(".edit-skill-label").hidden = !state.balanceMode;
+  rating.hidden = !state.balanceMode && !state.sessionStarted;
+  document.querySelector(".edit-skill-label").hidden = !state.balanceMode && !state.sessionStarted;
   editDialog.showModal();
   document.querySelector("#edit-player-name").focus();
+}
+
+function renderManageNewRating() {
+  document.querySelector("#manage-new-player-rating").replaceChildren(makeSkillRating({
+    name: "New player", skill: manageNewSkill
+  }, (value) => {
+    manageNewSkill = value;
+    document.querySelector("#manage-player-error").textContent = "";
+    renderManageNewRating();
+  }));
+}
+
+function renderManagePlayers() {
+  const list = document.querySelector("#manage-player-list");
+  list.replaceChildren();
+  const uncheckedIds = new Set(state.sessionUncheckedPlayers.map((player) => player.id));
+  const players = [
+    ...activePlayers(),
+    ...state.sessionUncheckedPlayers,
+    ...state.players.filter((player) => player.checkedOut)
+  ];
+  if (players.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "manage-player-empty";
+    empty.textContent = "No players in this session yet.";
+    list.append(empty);
+  }
+  players.forEach((player) => {
+    const isUnchecked = uncheckedIds.has(player.id);
+    const row = document.createElement("li");
+    row.className = `manage-player-row${player.checkedOut ? " is-checked-out" : isUnchecked ? " is-not-checked-in" : ""}`;
+    const avatar = document.createElement("span");
+    avatar.className = "player-avatar";
+    avatar.textContent = playerInitials(player.name);
+    avatar.setAttribute("aria-hidden", "true");
+    const details = document.createElement("span");
+    details.className = "manage-player-details";
+    const name = document.createElement("span");
+    name.className = "manage-player-name";
+    name.textContent = player.name;
+    details.append(name, makeSkillRating(player));
+    const status = document.createElement("span");
+    status.className = `manage-player-status${!player.checkedOut && !isUnchecked ? " is-checked-in" : ""}`;
+    status.textContent = player.checkedOut ? "Checked out" : isUnchecked ? "Not checked in" : "Checked in";
+    details.append(status);
+    const actions = document.createElement("span");
+    actions.className = "manage-player-actions";
+    if (player.checkedOut) {
+      const undo = document.createElement("button");
+      undo.className = "secondary-button";
+      undo.type = "button";
+      undo.textContent = "Undo";
+      undo.setAttribute("aria-label", `Undo checkout for ${player.name}`);
+      undo.addEventListener("click", () => {
+        player.checkedOut = false;
+        saveState();
+        render();
+      });
+      actions.append(undo);
+    } else {
+      const update = document.createElement("button");
+      update.className = "secondary-button";
+      update.type = "button";
+      update.textContent = "Update";
+      update.setAttribute("aria-label", `Update ${player.name}`);
+      update.addEventListener("click", () => openEditDialog(player));
+      if (isUnchecked) {
+        const checkIn = document.createElement("button");
+        checkIn.className = "primary-button";
+        checkIn.type = "button";
+        checkIn.textContent = "Check in";
+        checkIn.setAttribute("aria-label", `Check in ${player.name}`);
+        checkIn.addEventListener("click", () => checkInPlayer(player.id));
+        actions.append(update, checkIn);
+      } else {
+        const checkout = document.createElement("button");
+        checkout.className = "manage-checkout-button";
+        checkout.type = "button";
+        checkout.textContent = "Check out";
+        checkout.setAttribute("aria-label", `Check out ${player.name}`);
+        checkout.addEventListener("click", () => confirmAction(
+          `Check out ${player.name}?`,
+          `Any current court lineup containing ${player.name} will be cleared. ${player.name} will leave Up Next and be excluded from rankings. Completed matches stay saved. Undo restores the player, but cleared lineups must be rebuilt.`,
+          () => checkoutPlayer(player.id),
+          "Check out"
+        ));
+        actions.append(update, checkout);
+      }
+    }
+    row.append(avatar, details, actions);
+    list.append(row);
+  });
+}
+
+function checkInPlayer(playerId) {
+  const index = state.sessionUncheckedPlayers.findIndex((player) => player.id === playerId);
+  if (index < 0) return;
+  const player = state.sessionUncheckedPlayers[index];
+  if (state.balanceMode && validSkill(player.skill) === 0) {
+    document.querySelector("#manage-list-error").textContent = `Set a skill rating for ${player.name} before checking in for Balance mode.`;
+    return;
+  }
+  state.sessionUncheckedPlayers.splice(index, 1);
+  state.players.unshift({ ...player, checkedIn: true, checkedOut: false, wins: 0, losses: 0, gamesPlayed: 0 });
+  document.querySelector("#manage-list-error").textContent = "";
+  saveState();
+  render();
+}
+
+function checkoutPlayer(playerId) {
+  const player = playerById(playerId);
+  if (!player || player.checkedOut) return;
+  player.checkedOut = true;
+  state.courts.forEach((court) => {
+    if (!court.playerIds.includes(playerId)) return;
+    court.playerIds = [];
+    court.winner = null;
+    court.matchId = null;
+    court.startedAt = null;
+  });
+  state.upNextMatches = state.upNextMatches.filter((ids) => !ids.includes(playerId));
+  saveState();
+  render();
 }
 
 function removePlayer(playerId) {
@@ -1696,6 +1875,7 @@ function render() {
   const upNextChanged = ensureUpNext();
   if (timersChanged || upNextChanged) saveState();
   renderPlayers();
+  if (managePlayersDialog.open) renderManagePlayers();
   renderUpNext();
   renderCourts();
   renderMatchLog();
@@ -1737,6 +1917,51 @@ document.querySelector("#rebuild-all-up-next").addEventListener("click", () => {
   render();
 });
 document.querySelector("#add-up-next-match").addEventListener("click", addUpNextMatch);
+document.querySelector("#manage-players").addEventListener("click", () => {
+  manageNewSkill = 0;
+  document.querySelector("#manage-player-error").textContent = "";
+  document.querySelector("#manage-list-error").textContent = "";
+  document.querySelector("#manage-player-name").value = "";
+  renderManageNewRating();
+  renderManagePlayers();
+  managePlayersDialog.showModal();
+});
+document.querySelector("#close-manage-players").addEventListener("click", () => managePlayersDialog.close());
+document.querySelector("#manage-add-player-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!state.sessionStarted) return;
+  const input = document.querySelector("#manage-player-name");
+  const error = document.querySelector("#manage-player-error");
+  const name = input.value.trim();
+  if (!name) return;
+  const duplicate = state.players.find((player) => player.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  if (duplicate) {
+    error.textContent = duplicate.checkedOut
+      ? `${name} is checked out. Use Undo to bring this player back.`
+      : `${name} is already in this session.`;
+    return;
+  }
+  if (state.sessionUncheckedPlayers.some((player) => player.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    error.textContent = `${name} is already in the list. Use Check in to bring this player into the session.`;
+    return;
+  }
+  if (manageNewSkill === 0) {
+    error.textContent = "Select a skill rating before adding this player.";
+    document.querySelector("#manage-new-player-rating .rating-star")?.focus();
+    return;
+  }
+  state.players.unshift({
+    id: makeId(), name, skill: manageNewSkill, checkedIn: true, checkedOut: false,
+    wins: 0, losses: 0, gamesPlayed: 0
+  });
+  input.value = "";
+  error.textContent = "";
+  manageNewSkill = 0;
+  renderManageNewRating();
+  saveState();
+  render();
+  input.focus();
+});
 document.querySelector("#show-results").addEventListener("click", () => {
   renderResults();
   resultsDialog.showModal();
@@ -1754,6 +1979,12 @@ document.querySelector("#existing-session").addEventListener("click", () => prep
 document.querySelector("#summary-new-session").addEventListener("click", () => prepareSession(false));
 document.querySelector("#summary-same-players").addEventListener("click", () => prepareSession(true));
 document.querySelector("#start-game").addEventListener("click", startGame);
+document.querySelector("#check-in-all").addEventListener("click", () => {
+  state.players.forEach((player) => { player.checkedIn = true; });
+  document.querySelector("#setup-error").textContent = "";
+  saveState();
+  render();
+});
 document.querySelector("#record-score").addEventListener("change", (event) => {
   state.recordScores = event.target.checked;
   saveState();
@@ -1778,6 +2009,8 @@ document.querySelector("#add-player-form").addEventListener("submit", (event) =>
   state.players.unshift({
     id: makeId(), name,
     skill: 0,
+    checkedIn: state.sessionStarted,
+    checkedOut: false,
     wins: 0, losses: 0, gamesPlayed: 0
   });
   input.value = "";
@@ -1792,15 +2025,24 @@ document.querySelector("#edit-player-form").addEventListener("submit", (event) =
   event.preventDefault();
   const id = document.querySelector("#edit-player-id").value;
   const name = document.querySelector("#edit-player-name").value.trim();
-  const player = playerById(id);
+  const activePlayer = playerById(id);
+  const player = activePlayer ?? state.sessionUncheckedPlayers.find((candidate) => candidate.id === id);
   if (!player || !name) return;
-  if (state.players.some((other) => other.id !== id && other.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-    showNotice(`${name} is already on the player list.`);
+  if (state.players.some((other) => other.id !== id && other.name.toLocaleLowerCase() === name.toLocaleLowerCase())
+    || state.sessionUncheckedPlayers.some((other) => other.id !== id && other.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    document.querySelector("#edit-player-error").textContent = `${name} is already on the player list.`;
     return;
   }
   player.name = name;
   editDialog.close();
-  if (state.balanceMode && player.skill !== editingSkill) {
+  if (!activePlayer) {
+    player.skill = editingSkill;
+    document.querySelector("#manage-list-error").textContent = "";
+    saveState();
+    render();
+    return;
+  }
+  if ((state.balanceMode || state.sessionStarted) && player.skill !== editingSkill) {
     updatePlayerSkill(player, editingSkill);
     return;
   }
