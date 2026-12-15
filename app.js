@@ -104,11 +104,11 @@ function readSavedState() {
   try {
     const value = JSON.parse(saved);
     if (!value || !Array.isArray(value.players) || !Array.isArray(value.courts)) {
-      throw new TypeError("Saved Rally data has an invalid shape.");
+      throw new TypeError("Saved Pickle Rally data has an invalid shape.");
     }
     return value;
   } catch (error) {
-    console.error("Could not load saved Rally data.", error);
+    console.error("Could not load saved Pickle Rally data.", error);
     return null;
   }
 }
@@ -201,7 +201,7 @@ function saveState() {
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (error) {
-    console.error("Could not save Rally data.", error);
+    console.error("Could not save Pickle Rally data.", error);
     showNotice("Your changes could not be saved in this browser.");
   }
 }
