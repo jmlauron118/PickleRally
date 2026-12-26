@@ -89,22 +89,53 @@
                     <button id="add-court" type="button" aria-label="Add a court">+</button>
                   </div>
                 </div>
-                <label class="score-control" for="record-score">
-                  <span>RECORD SCORE</span>
-                  <input id="record-score" type="checkbox" checked>
-                  <span class="score-switch" aria-hidden="true"></span>
-                </label>
-                <label class="score-control" for="balance-mode">
-                  <span>BALANCE MODE</span>
-                  <input id="balance-mode" type="checkbox">
-                  <span class="score-switch" aria-hidden="true"></span>
-                </label>
               </div>
               <div class="setup-hint">
                 <span class="hint-spark" aria-hidden="true">✳</span>
                 <span id="setup-hint-text">Add at least 4 players to fill a doubles court.</span>
               </div>
             </div>
+
+            <section class="session-settings panel" aria-labelledby="session-settings-title">
+              <div class="session-settings-heading">
+                <h3 id="session-settings-title">Session settings</h3>
+                <button id="view-options" class="view-options" type="button" aria-expanded="false" aria-controls="session-options">
+                  <span>View options</span><span class="options-chevron" aria-hidden="true"></span>
+                </button>
+              </div>
+              <dl class="session-settings-summary" id="session-settings-summary">
+                <div><dt>Balance Mode</dt><dd id="balance-summary">Off</dd></div>
+                <div><dt>Record Score</dt><dd id="record-score-summary">On</dd></div>
+                <div><dt>Game Limit</dt><dd id="game-limit-summary">No limit</dd></div>
+                <div><dt>Ranking</dt><dd id="ranking-summary">Total wins · Ranked after 3 games</dd></div>
+              </dl>
+              <div class="session-options" id="session-options" hidden>
+                <label class="session-option-row" for="balance-mode">
+                  <span>Balance Mode</span>
+                  <span class="session-option-control"><input id="balance-mode" type="checkbox"><span class="score-switch" aria-hidden="true"></span></span>
+                </label>
+                <label class="session-option-row" for="record-score">
+                  <span>Record Score</span>
+                  <span class="session-option-control"><input id="record-score" type="checkbox" checked><span class="score-switch" aria-hidden="true"></span></span>
+                </label>
+                <div class="session-option-row">
+                  <label for="game-limit-mode">Game Limit</label>
+                  <div class="session-option-control">
+                    <select id="game-limit-mode"><option value="none">No limit</option><option value="limited">Set limit</option></select>
+                    <label class="sr-only" for="game-limit-count">Games per player</label>
+                    <input id="game-limit-count" type="number" min="1" max="999" value="10" inputmode="numeric" hidden>
+                  </div>
+                </div>
+                <div class="session-option-row">
+                  <label for="ranking-mode">Ranking</label>
+                  <select id="ranking-mode"><option value="wins">Total wins</option><option value="percentage">Win percentage</option></select>
+                </div>
+                <div class="session-option-row">
+                  <label for="ranking-min-games">Games played to be ranked</label>
+                  <input id="ranking-min-games" type="number" min="1" max="999" value="3" inputmode="numeric">
+                </div>
+              </div>
+            </section>
 
             <div class="courts-heading">
               <div>
@@ -145,6 +176,12 @@
               </aside>
               <div class="up-next-list" id="up-next-list" aria-live="polite"></div>
             </div>
+            <section class="checked-out-panel panel" id="checked-out-panel" aria-labelledby="checked-out-title" hidden>
+              <div class="panel-heading">
+                <h2 id="checked-out-title">Checked-out players <span class="count-pill" id="checked-out-count">0</span></h2>
+              </div>
+              <ul class="checked-out-list" id="checked-out-list" aria-live="polite"></ul>
+            </section>
             <section class="match-log panel" aria-labelledby="match-log-title">
               <div class="match-log-heading">
                 <div>
@@ -173,8 +210,9 @@
             <p class="notice" id="notice" role="status" aria-live="polite"></p>
           </section>
           <div class="start-game-row">
+            <p id="setup-readiness" role="status" aria-live="polite"></p>
             <p id="setup-error" role="status" aria-live="polite"></p>
-            <button id="start-game" class="primary-button" type="button">Start Game</button>
+            <button id="start-game" class="primary-button" type="button" aria-describedby="setup-readiness">Start Game</button>
           </div>
         </div>
         <section class="session-summary" id="session-summary" aria-labelledby="summary-title" hidden>
