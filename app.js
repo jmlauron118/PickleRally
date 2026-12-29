@@ -2,6 +2,7 @@ const STORAGE_KEY = "rally-pickleball-state";
 const THEME_KEY = "rally-theme";
 const COLORS = ["#eaf1df", "#edf0ff", "#fff0e9", "#e7f4f1", "#f7ecdc", "#f4e9f2"];
 const GAME_TARGETS = [11, 15, 21];
+const SHARE_LINK_TTL_MS = 2 * 60 * 60 * 1000;
 const SKILL_LABELS = ["Unrated", "Beginner", "Novice", "Intermediate", "Advance", "Expert"];
 
 function validSkill(skill) {
@@ -93,6 +94,8 @@ let changingUpNext = null;
 let pendingConfirmation = null;
 let editingSkill = 0;
 let manageNewSkill = 0;
+let shareLinkExpiresAt = null;
+let shareLinkExpiryTimer = null;
 
 function makeId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -257,6 +260,7 @@ function setStage(stage) {
 }
 
 function prepareSession(useExistingPlayers) {
+  resetSharePanel();
   state.players = useExistingPlayers
     ? state.savedRoster.map(({ id, name, skill }) => ({ id, name, skill: validSkill(skill), checkedIn: false, checkedOut: false, wins: 0, losses: 0, gamesPlayed: 0 }))
     : [];
@@ -311,6 +315,7 @@ function startGame() {
 }
 
 function endSession() {
+  resetSharePanel();
   state.savedRoster = [...state.players, ...state.sessionUncheckedPlayers]
     .map(({ id, name, skill }) => ({ id, name, skill }));
   if (state.sessionStarted && !state.recordScores) {
@@ -332,6 +337,123 @@ function endSession() {
   saveState();
   render();
   setStage("summary");
+}
+
+async function buildShareLink(createdAt = Date.now()) {
+  const names = [];
+  const nameIndexes = new Map();
+  const historyById = new Map(state.players.map((player) => [player.id, []]));
+  state.matches.forEach((match, matchIndex) => {
+    match.playerIds.forEach((id, slot) => historyById.get(id)?.push([matchIndex, slot]));
+  });
+  const nameIndex = (name) => {
+    if (!nameIndexes.has(name)) {
+      nameIndexes.set(name, names.length);
+      names.push(name);
+    }
+    return nameIndexes.get(name);
+  };
+  const snapshot = {
+    v: 6,
+    t: createdAt,
+    n: names,
+    r: state.rankingMode === "percentage" ? "p" : "w",
+    g: state.rankingMinGames,
+    p: rankPlayers(state.players).map((player) => [
+      nameIndex(player.name), player.rank, player.wins, player.gamesPlayed,
+      player.checkedOut ? 1 : 0, player.pointDifferential, player.losses,
+      historyById.get(player.id) ?? []
+    ]),
+    m: state.matches.map((match) => [
+      match.number, match.teamSize, match.winner === "team-a" ? 0 : 1,
+      match.gameTo, match.losingScore, match.playerNames.map(nameIndex)
+    ])
+  };
+  const rawBytes = new TextEncoder().encode(JSON.stringify(snapshot));
+  let payload = rawBytes;
+  let compressed = false;
+  if (typeof CompressionStream === "function" && typeof DecompressionStream === "function") {
+    try {
+      const stream = new Blob([rawBytes]).stream().pipeThrough(new CompressionStream("deflate"));
+      const compressedBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (compressedBytes.length < rawBytes.length) {
+        payload = compressedBytes;
+        compressed = true;
+      }
+    } catch (error) {
+      console.warn("Could not compress the results link.", error);
+    }
+  }
+  let binary = "";
+  for (const byte of payload) {
+    binary += String.fromCharCode(byte);
+  }
+  const encoded = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const url = new URL("./share.html", window.location.href);
+  url.hash = `result=${compressed ? "z." : ""}${encoded}`;
+  return url.href;
+}
+
+function renderShareQr(link) {
+  const container = document.querySelector("#share-qr");
+  container.replaceChildren();
+  try {
+    const qr = qrcode(0, "L");
+    qr.addData(link, "Byte");
+    qr.make();
+    const quietZone = 4;
+    const size = qr.getModuleCount() + quietZone * 2;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "QR code for the shared results link");
+    svg.setAttribute("shape-rendering", "crispEdges");
+    const background = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    background.setAttribute("width", "100%");
+    background.setAttribute("height", "100%");
+    background.setAttribute("fill", "#fff");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const cells = [];
+    for (let row = 0; row < qr.getModuleCount(); row += 1) {
+      for (let column = 0; column < qr.getModuleCount(); column += 1) {
+        if (qr.isDark(row, column)) cells.push(`M${column + quietZone},${row + quietZone}h1v1h-1z`);
+      }
+    }
+    path.setAttribute("d", cells.join(""));
+    path.setAttribute("fill", "#111");
+    svg.append(background, path);
+    container.append(svg);
+    container.hidden = false;
+    return true;
+  } catch (error) {
+    console.warn("Could not generate a QR code for this results link.", error);
+    container.hidden = true;
+    return false;
+  }
+}
+
+function resetSharePanel() {
+  window.clearTimeout(shareLinkExpiryTimer);
+  shareLinkExpiresAt = null;
+  document.querySelector("#share-panel").hidden = true;
+  document.querySelector("#share-link").value = "";
+  document.querySelector("#share-qr").replaceChildren();
+  document.querySelector("#share-qr").hidden = true;
+  document.querySelector("#share-qr-caption").hidden = true;
+  document.querySelector("#copy-share-link").disabled = true;
+  document.querySelector("#share-status").textContent = "";
+}
+
+function expireShareLink() {
+  if (shareLinkExpiresAt === null || Date.now() < shareLinkExpiresAt) return false;
+  document.querySelector("#share-link").value = "";
+  document.querySelector("#share-qr").replaceChildren();
+  document.querySelector("#share-qr").hidden = true;
+  document.querySelector("#share-qr-caption").hidden = true;
+  document.querySelector("#copy-share-link").disabled = true;
+  document.querySelector("#share-status").textContent = "This link expired. Select Share results to generate a new one.";
+  shareLinkExpiresAt = null;
+  return true;
 }
 
 function getPreferredTheme() {
@@ -690,6 +812,12 @@ function renderCourts() {
 
   document.querySelector("#court-count").textContent = state.courts.length;
   document.querySelector("#remove-court").disabled = state.courts.length <= 1;
+  document.querySelector("#game-court-count").textContent = state.courts.length;
+  const gameRemoveCourt = document.querySelector("#game-remove-court");
+  const canRemoveEmptyCourt = state.courts.length > 1
+    && state.courts.some((court) => court.playerIds.length === 0);
+  gameRemoveCourt.disabled = !canRemoveEmptyCourt;
+  gameRemoveCourt.title = canRemoveEmptyCourt ? "Remove an empty court" : "Empty a court before removing it";
   const amount = state.format === "singles" ? 2 : 4;
   document.querySelector("#setup-hint-text").textContent = `Add at least ${amount} players to fill a ${state.format === "singles" ? "singles" : "doubles"} court.`;
   document.querySelectorAll(".format-option").forEach((button) => {
@@ -1123,6 +1251,30 @@ function renderResults(list = document.querySelector("#results-list")) {
       ? `${player.wins} ${player.wins === 1 ? "Win" : "Wins"}` : `${winRate}% Win rate`;
 
     item.append(rank, playerInfo, primaryMetric);
+    if (state.sessionEnded && list.id === "summary-results-list") {
+      const open = document.createElement("button");
+      open.className = "result-row-open";
+      open.type = "button";
+      open.setAttribute("aria-label", `View stats and game history for ${player.name}`);
+      open.setAttribute("aria-haspopup", "dialog");
+      open.addEventListener("click", () => {
+        const history = state.matches.flatMap((match) => {
+          const slot = match.playerIds.indexOf(player.id);
+          return slot < 0 ? [] : [{
+            number: match.number,
+            teamSize: match.teamSize,
+            winnerTeam: match.winner === "team-a" ? 0 : 1,
+            playerNames: match.playerNames,
+            gameTo: match.gameTo,
+            losingScore: match.losingScore,
+            slot
+          }];
+        });
+        openPlayerStatsDialog({ ...player, rankingMinGames: state.rankingMinGames }, history);
+      });
+      item.classList.add("is-clickable");
+      item.append(open);
+    }
     list.append(item);
   });
 }
@@ -1849,12 +2001,7 @@ function renderManagePlayers() {
         checkout.type = "button";
         checkout.textContent = "Check out";
         checkout.setAttribute("aria-label", `Check out ${player.name}`);
-        checkout.addEventListener("click", () => confirmAction(
-          `Check out ${player.name}?`,
-          `Any current court lineup containing ${player.name} will be cleared. ${player.name} will leave Up Next. Completed matches stay saved, and players with at least ${state.rankingMinGames} games remain ranked. Check in restores the player, but cleared lineups must be rebuilt.`,
-          () => checkoutPlayer(player.id),
-          "Check out"
-        ));
+        checkout.addEventListener("click", () => checkoutPlayer(player.id));
         actions.append(update, checkout);
       }
     }
@@ -2063,6 +2210,56 @@ document.querySelector("#resume-session").addEventListener("click", () => {
 document.querySelector("#existing-session").addEventListener("click", () => prepareSession(true));
 document.querySelector("#summary-new-session").addEventListener("click", () => prepareSession(false));
 document.querySelector("#summary-same-players").addEventListener("click", () => prepareSession(true));
+document.querySelector("#summary-share-results").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const link = document.querySelector("#share-link");
+  const status = document.querySelector("#share-status");
+  const copy = document.querySelector("#copy-share-link");
+  window.clearTimeout(shareLinkExpiryTimer);
+  shareLinkExpiresAt = null;
+  button.disabled = true;
+  copy.disabled = true;
+  link.value = "";
+  document.querySelector("#share-qr").replaceChildren();
+  document.querySelector("#share-qr").hidden = true;
+  document.querySelector("#share-qr-caption").hidden = true;
+  document.querySelector("#share-panel").hidden = false;
+  status.textContent = "Generating link and QR code...";
+  const createdAt = Date.now();
+  try {
+    link.value = await buildShareLink(createdAt);
+    shareLinkExpiresAt = createdAt + SHARE_LINK_TTL_MS;
+    window.clearTimeout(shareLinkExpiryTimer);
+    shareLinkExpiryTimer = window.setTimeout(expireShareLink, Math.max(0, shareLinkExpiresAt - Date.now()));
+    const hasQr = renderShareQr(link.value);
+    document.querySelector("#share-qr-caption").hidden = !hasQr;
+    status.textContent = hasQr ? "New link and QR code ready." : "Link ready. This result is too large for a QR code; copy the link instead.";
+    copy.disabled = false;
+    link.focus();
+    link.select();
+  } catch (error) {
+    console.error("Could not generate a results link.", error);
+    status.textContent = "Could not generate the results link. Please try again.";
+  } finally {
+    button.disabled = false;
+  }
+});
+document.querySelector("#copy-share-link").addEventListener("click", async () => {
+  const link = document.querySelector("#share-link");
+  const status = document.querySelector("#share-status");
+  if (expireShareLink() || !link.value) return;
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+    await navigator.clipboard.writeText(link.value);
+    status.textContent = "Link copied.";
+  } catch {
+    link.focus();
+    link.select();
+    const copied = typeof document.execCommand === "function" && document.execCommand("copy");
+    status.textContent = copied ? "Link copied." : "Select the link and copy it.";
+  }
+});
+document.addEventListener("visibilitychange", expireShareLink);
 document.querySelector("#start-game").addEventListener("click", startGame);
 document.querySelector("#check-in-all").addEventListener("click", () => {
   state.players.forEach((player) => { player.checkedIn = true; });
@@ -2219,17 +2416,28 @@ document.querySelectorAll(".format-option").forEach((button) => {
     render();
   });
 });
-document.querySelector("#add-court").addEventListener("click", () => {
+function addCourt() {
   state.courts.push(createCourt());
   saveState();
   render();
-});
-document.querySelector("#remove-court").addEventListener("click", () => {
+}
+
+function removeCourt() {
   if (state.courts.length <= 1) return;
-  state.courts.pop();
+  let index = state.courts.length - 1;
+  if (state.sessionStarted) {
+    while (index >= 0 && state.courts[index].playerIds.length > 0) index -= 1;
+    if (index < 0) return;
+  }
+  state.courts.splice(index, 1);
   saveState();
   render();
-});
+}
+
+document.querySelector("#add-court").addEventListener("click", addCourt);
+document.querySelector("#remove-court").addEventListener("click", removeCourt);
+document.querySelector("#game-add-court").addEventListener("click", addCourt);
+document.querySelector("#game-remove-court").addEventListener("click", removeCourt);
 document.querySelector("#match-search").addEventListener("input", renderMatchLog);
 document.querySelector("#accept-confirm").addEventListener("click", () => {
   const action = pendingConfirmation;

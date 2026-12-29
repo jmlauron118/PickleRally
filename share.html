@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f4f6ee">
+    <title>Shared results · Pickle Rally</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=2">
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./player-stats.js" defer></script>
+    <script src="./share.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell" data-stage="summary">
+      <header class="topbar">
+        <a class="brand" href="./index.html" aria-label="Pickle Rally home">
+          <span class="brand-mark" aria-hidden="true"><span></span></span>
+          <span>pickle rally<span class="brand-period" aria-hidden="true">.</span></span>
+        </a>
+        <div class="topbar-note">SHARED SESSION</div>
+      </header>
+      <main>
+        <section class="session-summary" id="shared-summary" aria-labelledby="shared-title" hidden>
+          <div class="summary-heading">
+            <p class="eyebrow">GOOD GAMES</p>
+            <h1 id="shared-title">Shared results</h1>
+          </div>
+          <section class="summary-results panel" aria-labelledby="shared-results-title">
+            <p class="eyebrow">PLAYER RESULTS</p>
+            <h2 id="shared-results-title">Results</h2>
+            <p class="result-row-hint">Select a player to view stats and game history.</p>
+            <ol class="results-list" id="shared-results-list"></ol>
+          </section>
+        </section>
+        <section class="session-home panel" id="share-error" hidden>
+          <h1>Results link unavailable</h1>
+          <p>This link is incomplete or invalid. Ask the session organizer for a new one.</p>
+          <a href="./index.html">Open Pickle Rally</a>
+        </section>
+        <footer class="page-footer">GOOD PEOPLE. GOOD GAMES.</footer>
+      </main>
+    </div>
+  </body>
+</html>
